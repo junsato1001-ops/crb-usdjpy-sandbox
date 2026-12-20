@@ -1,0 +1,39 @@
+name: USDJPY isolated historical probe
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/usdjpy-probe.yml']
+permissions:
+  contents: read
+concurrency:
+  group: crb-usdjpy-single-probe
+  cancel-in-progress: false
+jobs:
+  probe:
+    if: github.run_attempt == 1 && github.repository == 'junsato1001-ops/crb-usdjpy-sandbox'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Fetch once and validate locally
+        shell: bash
+        run: |
+          set -euo pipefail
+          url='https://datafeed.dukascopy.com/datafeed/USDJPY/2026/11/13/22h_ticks.bi5'
+          date -u +%FT%TZ
+          curl --fail --show-error --silent --connect-timeout 15 --max-time 60 --retry 0 --output "$RUNNER_TEMP/ticks.bi5" --write-out 'HTTP=%{http_code} bytes=%{size_download}\n' "$url"
+          python - <<'PY'
+          import os, pathlib, hashlib, lzma, struct
+          raw = pathlib.Path(os.environ['RUNNER_TEMP'], 'ticks.bi5').read_bytes()
+          print('SHA256:', hashlib.sha256(raw).hexdigest())
+          data = lzma.decompress(raw)
+          assert data and len(data) % 20 == 0, 'Invalid tick structure'
+          rows = list(struct.iter_unpack('>IIIff', data))
+          assert all(0 <= r[0] < 3600000 and r[1] >= r[2] > 0 for r in rows), 'Invalid timestamp or quote'
+          assert all(a[0] <= b[0] for a,b in zip(rows,rows[1:])), 'Nonmonotonic timestamps'
+          selected = [r for r in rows if 3540000 <= r[0] < 3600000]
+          print('Hour tick count:', len(rows))
+          print('Target minute tick count:', len(selected))
+          assert selected, 'Target minute missing'
+          print('Acquisition and candidate structure PASS; official CSV comparison NOT DONE')
+          PY
+          date -u +%FT%TZ
